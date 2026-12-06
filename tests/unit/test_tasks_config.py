@@ -79,7 +79,7 @@ def test_relay_requires_credentials_file():
     with pytest.raises(config.ConfigError) as e:
         config.validate_hosting({
             "node": {"name": "vps2", "hostname": "vps2.example.net", "roles": "mail"},
-            "central": {"url": "https://central.example.net"},
+            "central": {"url": "https://app.clientstack.dk"},
             "mail": {"hostname": "mail.example.net", "webmail_hostname": "webmail.example.net",
                      },
             "outbound": {"mode": "relay", "relay_host": "smtp.example.net"},

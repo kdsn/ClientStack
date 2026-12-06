@@ -1,5 +1,7 @@
 # Deployment: frisk VPS, GitHub Actions, rollback og migreringer
 
+Centralen (VPS 1) har værtsnavnet `app.clientstack.dk`: opret A/AAAA-poster for det, før `install-central.sh` køres med `tls: letsencrypt`. Hostingnoderne bruger `central.url: https://app.clientstack.dk`.
+
 ## Engangstrin på en frisk VPS (VPS 1, 2 og evt. 3)
 
 Udføres én gang pr. server af en administrator med root-adgang. Alt andet gør installeren.

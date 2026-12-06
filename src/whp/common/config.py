@@ -198,7 +198,7 @@ def validate_hosting(data: Any) -> dict[str, Any]:
     parsed = urlparse(url) if isinstance(url, str) else None
     if not parsed or parsed.scheme != "https" or not parsed.hostname or parsed.path not in ("", "/") \
             or parsed.query or parsed.username:
-        v.err("central.url", "must be an https:// URL without path, e.g. https://central.example.net")
+        v.err("central.url", "must be an https:// URL without path, e.g. https://app.clientstack.dk")
     central = {
         "url": url.rstrip("/") if isinstance(url, str) else None,
         "ca_file": v.abspath(c.get("ca_file"), "central.ca_file"),

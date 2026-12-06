@@ -3,7 +3,7 @@
 # /etc/whp/secrets (mode 0600/0700). Validate with: ./install-central.sh --config central.yml --check
 central:
   # Name the hosting agents use to reach the central API over HTTPS.
-  hostname: central.example.net
+  hostname: app.clientstack.dk
   admin_email: hostmaster@example.net
   tls:
     # letsencrypt (needs DNS A/AAAA for hostname and port 80 open),

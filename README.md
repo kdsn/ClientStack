@@ -1,10 +1,10 @@
-# WordPress-hostingplatform – auto-installere
+# ClientStack – WordPress-hostingplatform med auto-installere
 
 To installere til en hostingplatform med WordPress, databaser og mail på **Ubuntu Server 26.04 LTS**:
 
 | Installer | Rolle | Indhold |
 |---|---|---|
-| `./install-central.sh --config central.yml` | Central administration (VPS 1) | Central API, PostgreSQL 18 (kun Unix-socket), migreringer, HTTPS via nginx, systemd, administrations-CLI `whpctl` |
+| `./install-central.sh --config central.yml` | Central administration (VPS 1, `app.clientstack.dk`) | Central API, PostgreSQL 18 (kun Unix-socket), migreringer, HTTPS via nginx, systemd, administrations-CLI `whpctl` |
 | `./install-hosting.sh --config hosting.yml` | Hostingnode (VPS 2, VPS 3) med rollerne `web`, `mail` eller `web,mail` | Agent (systemd, uden root), skrivebeskyttet driftsside, Nginx, PHP-FPM 8.5, MariaDB 11.8, WP-CLI, Postfix 3.10, Dovecot 2.4, OpenDKIM, Roundcube 1.6 |
 
 Centralen ejer kunder, domæner, servere og placering af tjenester. Hver hostingnode har en agent, der selv

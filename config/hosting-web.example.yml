@@ -10,7 +10,7 @@ node:
   listen_ipv6: auto
 
 central:
-  url: https://central.example.net
+  url: https://app.clientstack.dk
   # Only needed when the central uses a self-signed or private CA certificate.
   # ca_file: /etc/whp/central-ca.pem
   # One-time token from `whpctl server token --name vps2 --roles web,mail --out FILE`.
