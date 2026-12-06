@@ -1,0 +1,12 @@
+# A "fresh VPS" for the isolated end-to-end test: Ubuntu 26.04 with systemd
+# as PID 1, as on a real server (no policy-rc.d, services start normally).
+FROM ubuntu:26.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends systemd systemd-sysv dbus sudo ca-certificates python3 python3-yaml \
+      iproute2 curl openssl tar gzip netcat-openbsd \
+ && apt-get clean && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d \
+ && systemctl mask getty@tty1.service console-getty.service systemd-modules-load.service \
+      systemd-remount-fs.service sys-kernel-config.mount systemd-firstboot.service
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

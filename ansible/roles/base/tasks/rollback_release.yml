@@ -1,0 +1,8 @@
+# Called from a rescue block: return to the previous release.
+- name: Return to the previous release
+  ansible.builtin.file:
+    src: "{{ whp_previous_release_dir }}"
+    dest: /opt/whp/current
+    state: link
+    force: true
+  when: whp_previous_release_dir | length > 0

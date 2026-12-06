@@ -1,0 +1,14 @@
+# Managed by the hosting platform. Changes are overwritten.
+Syslog                  yes
+SyslogSuccess           yes
+UMask                   007
+UserID                  opendkim
+PidFile                 /run/opendkim/opendkim.pid
+Socket                  inet:8891@127.0.0.1
+Mode                    sv
+Canonicalization        relaxed/simple
+OversignHeaders         From
+KeyTable                file:/etc/opendkim/whp/KeyTable
+SigningTable            refile:/etc/opendkim/whp/SigningTable
+InternalHosts           127.0.0.1, ::1
+TrustAnchorFile         /usr/share/dns/root.key

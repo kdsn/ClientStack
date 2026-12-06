@@ -1,0 +1,61 @@
+- name: Install nginx and certbot
+  ansible.builtin.apt:
+    name: [nginx, certbot]
+    state: present
+
+- name: ACME challenge directory
+  ansible.builtin.file:
+    path: /var/www/whp-acme
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Remove the packaged default site (the installer serves a catch-all instead)
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  register: whp_nginx_default_removed
+
+- name: Base nginx configuration
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: activate
+  vars:
+    activate_name: nginx base configuration
+    activate_files:
+      - { src: "{{ playbook_dir }}/roles/nginx/templates/whp-base.conf.j2", dest: /etc/nginx/conf.d/whp-base.conf }
+    activate_validate: [[nginx, -t]]
+    activate_service: nginx
+    activate_state: reloaded
+
+- name: Start nginx
+  ansible.builtin.systemd_service:
+    name: nginx
+    state: started
+    enabled: true
+  when: not ansible_check_mode
+
+- name: Reload nginx after removing the default site
+  ansible.builtin.systemd_service:
+    name: nginx
+    state: reloaded
+  when: whp_nginx_default_removed is changed and not ansible_check_mode
+
+- name: Certbot renewal hook directory
+  ansible.builtin.file:
+    path: /etc/letsencrypt/renewal-hooks/deploy
+    state: directory
+    mode: "0755"
+
+- name: Reload services after certificate renewal
+  ansible.builtin.copy:
+    dest: /etc/letsencrypt/renewal-hooks/deploy/whp-reload
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      # Managed by the hosting platform: reload TLS services after renewal.
+      for unit in nginx postfix dovecot; do
+        systemctl is-active --quiet "$unit" && systemctl reload "$unit"
+      done
+      exit 0

@@ -1,0 +1,17 @@
+; Managed by the hosting platform. Roundcube runs under its own identity.
+[whp-roundcube]
+user = roundcube
+group = roundcube
+listen = /run/php/whp-roundcube.sock
+listen.owner = www-data
+listen.group = www-data
+listen.mode = 0660
+pm = ondemand
+pm.max_children = 10
+pm.process_idle_timeout = 30s
+php_admin_value[open_basedir] = /usr/share/roundcube/:/var/lib/roundcube/:/etc/roundcube/:/var/lib/whp/roundcube/:/var/log/roundcube/:/usr/share/php/:/usr/share/javascript/:/usr/share/fonts/:/tmp/
+php_admin_value[upload_tmp_dir] = /var/lib/whp/roundcube/temp
+php_admin_value[session.save_path] = /var/lib/whp/roundcube/temp
+php_admin_value[upload_max_filesize] = 25M
+php_admin_value[post_max_size] = 30M
+php_admin_flag[log_errors] = on

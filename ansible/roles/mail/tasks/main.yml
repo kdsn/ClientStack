@@ -1,0 +1,214 @@
+- name: Preseed Roundcube to use the database prepared by the installer
+  ansible.builtin.debconf:
+    name: roundcube-core
+    question: roundcube/dbconfig-install
+    value: "false"
+    vtype: boolean
+
+# php-fpm first, so the roundcube dependency on "php" is satisfied by FPM and
+# apt does not pull in Apache.
+- name: Install PHP-FPM for webmail
+  ansible.builtin.apt:
+    name: ["php{{ whp_php_version }}-fpm", "php{{ whp_php_version }}-sqlite3", "php{{ whp_php_version }}-intl",
+           "php{{ whp_php_version }}-mbstring", "php{{ whp_php_version }}-xml", "php{{ whp_php_version }}-zip"]
+    state: present
+
+# Packaged defaults are not started during installation (Dovecot's default
+# listens on IPv6 and fails on hosts without it); services start below with
+# the managed configuration.
+- name: Install mail packages without starting them on the packaged configuration
+  block:
+    - name: Hold service starts during package installation
+      ansible.builtin.copy:
+        dest: /usr/sbin/policy-rc.d
+        mode: "0755"
+        content: "#!/bin/sh\nexit 101\n"
+      when: not ansible_check_mode
+
+    - name: Install mail packages
+      ansible.builtin.apt:
+        name: [dovecot-core, dovecot-imapd, dovecot-pop3d, dovecot-lmtpd, opendkim, opendkim-tools,
+               roundcube-core, roundcube-sqlite3, sqlite3]
+        state: present
+        install_recommends: false
+  always:
+    - name: Allow service starts again
+      ansible.builtin.file:
+        path: /usr/sbin/policy-rc.d
+        state: absent
+
+- name: Apache must not have been pulled in
+  ansible.builtin.command: dpkg-query -W -f=${db:Status-Abbrev} apache2
+  register: whp_apache
+  changed_when: false
+  failed_when: whp_apache.stdout.startswith('ii')
+
+# Ubuntu 26.04 ships Roundcube 1.6.11, which declares array_first(); PHP 8.5
+# has a native array_first() with the same semantics (first value or null),
+# so Roundcube dies with "Cannot redeclare function array_first()". Rename
+# Roundcube's copy so the native function is used. Applied only while the
+# packaged file still contains the original declaration (a fixed package
+# makes this a no-op); see docs/operations.md.
+- name: Roundcube 1.6.11 compatibility with PHP 8.5 (array_first)
+  ansible.builtin.replace:
+    path: /usr/share/roundcube/program/lib/Roundcube/bootstrap.php
+    regexp: '^function array_first\(\$array\)$'
+    replace: 'function rcube_legacy_array_first($array) // whp: PHP >= 8.5 provides array_first()'
+  when: whp_php_version is version('8.5', '>=')
+
+- name: Virtual mail group
+  ansible.builtin.group:
+    name: vmail
+    gid: "{{ whp_vmail_uid }}"
+    system: true
+
+- name: Virtual mail user (owns all maildirs, no login)
+  ansible.builtin.user:
+    name: vmail
+    uid: "{{ whp_vmail_uid }}"
+    group: vmail
+    system: true
+    home: /var/vmail
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Mail directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /var/vmail, owner: vmail, group: vmail, mode: "0700" }
+    - { path: /etc/dovecot/whp, owner: root, group: dovecot, mode: "0750" }
+    - { path: /etc/opendkim/whp, owner: root, group: opendkim, mode: "0755" }
+    - { path: /etc/opendkim/keys, owner: opendkim, group: opendkim, mode: "0750" }
+
+- name: Empty mailbox password file on first install
+  ansible.builtin.copy:
+    dest: /etc/dovecot/whp/passwd
+    content: "# Managed by the hosting platform. Changes are overwritten.\n"
+    force: false
+    owner: root
+    group: dovecot
+    mode: "0640"
+
+- name: Empty DKIM tables on first install
+  ansible.builtin.copy:
+    dest: "/etc/opendkim/whp/{{ item }}"
+    content: "# Managed by the hosting platform. Changes are overwritten.\n"
+    force: false
+    mode: "0644"
+  loop: [KeyTable, SigningTable]
+
+- name: OpenDKIM configuration
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: activate
+  vars:
+    activate_name: OpenDKIM configuration
+    activate_files:
+      - { src: "{{ playbook_dir }}/roles/mail/templates/opendkim.conf.j2", dest: /etc/opendkim.conf }
+    activate_validate: [[opendkim, -n]]
+    activate_service: opendkim
+    activate_state: restarted
+
+- name: Dovecot configuration
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: activate
+  vars:
+    activate_name: Dovecot configuration
+    activate_files:
+      - { src: "{{ playbook_dir }}/roles/mail/templates/dovecot.conf.j2", dest: /etc/dovecot/dovecot.conf }
+    activate_validate: [[doveconf, -n]]
+    activate_service: dovecot
+    activate_state: restarted
+
+- name: Start mail services
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop: [opendkim, dovecot, postfix]
+  when: not ansible_check_mode
+
+# ---- Roundcube (local SQLite database, own PHP-FPM identity)
+- name: Roundcube service account
+  ansible.builtin.user:
+    name: roundcube
+    system: true
+    home: /var/lib/whp/roundcube
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Roundcube directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: roundcube
+    group: roundcube
+    mode: "0700"
+  loop: [/var/lib/whp/roundcube, /var/lib/whp/roundcube/temp, /var/log/roundcube]
+
+- name: Roundcube encryption key (generated once)
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      f=/etc/whp/secrets/roundcube-des.key
+      if [ ! -s "$f" ]; then umask 077; openssl rand -base64 24 | tr -d '\n' > "$f"; echo created; fi
+  register: whp_rc_key
+  changed_when: "'created' in whp_rc_key.stdout"
+  when: not ansible_check_mode
+
+- name: Read Roundcube encryption key
+  ansible.builtin.slurp:
+    src: /etc/whp/secrets/roundcube-des.key
+  register: whp_rc_key_raw
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Initialise the Roundcube database
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      db=/var/lib/whp/roundcube/roundcube.sqlite
+      if [ ! -s "$db" ]; then
+        runuser -u roundcube -- sqlite3 "$db" < /usr/share/roundcube/SQL/sqlite.initial.sql
+        chmod 0600 "$db"; echo created
+      fi
+  register: whp_rc_db
+  changed_when: "'created' in whp_rc_db.stdout"
+  when: not ansible_check_mode
+
+- name: Roundcube configuration and PHP-FPM pool
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: activate
+  vars:
+    activate_name: Roundcube
+    activate_no_log: true
+    activate_files:
+      - src: "{{ playbook_dir }}/roles/mail/templates/roundcube-config.inc.php.j2"
+        dest: /etc/roundcube/config.inc.php
+        owner: root
+        group: roundcube
+        mode: "0640"
+      - src: "{{ playbook_dir }}/roles/mail/templates/roundcube-fpm.conf.j2"
+        dest: "/etc/php/{{ whp_php_version }}/fpm/pool.d/whp-roundcube.conf"
+    activate_validate: [["php-fpm{{ whp_php_version }}", -t]]
+    activate_service: "php{{ whp_php_version }}-fpm"
+    activate_state: reloaded
+
+- name: Webmail virtual host
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: activate
+  vars:
+    activate_name: webmail virtual host
+    activate_files:
+      - src: "{{ playbook_dir }}/roles/mail/templates/webmail-vhost.conf.j2"
+        dest: /etc/nginx/sites-enabled/whp-webmail.conf
+    activate_validate: [[nginx, -t]]
+    activate_service: nginx

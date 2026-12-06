@@ -1,0 +1,172 @@
+# Manual installation/update of VPS 1 (central) and VPS 2 (hosting), with
+# VPS 3 as an optional extra test target. Calls the same installers as a
+# local run (install-central.sh / install-hosting.sh) through whp-deploy.
+#
+# Repository configuration (Settings → Secrets and variables → Actions):
+#   secrets   WHP_DEPLOY_SSH_KEY     private key of the dedicated deploy identity
+#             WHP_SSH_KNOWN_HOSTS    verified host keys of the VPSs (ssh-keyscan + fingerprint check)
+#   variables WHP_VPS1_HOST, WHP_VPS2_HOST, WHP_VPS3_HOST   host names
+#             WHP_DEPLOY_USER        login of the deploy identity (default whp-deploy)
+#             WHP_USE_ENVIRONMENTS   'false' if the plan has no environments for private repos
+# With environments, put the secrets on the environments `production` (VPS 1/2)
+# and `test` (VPS 3) and protect them with required reviewers and branch rules.
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: What to deploy
+        type: choice
+        options:
+          - preflight-only
+          - central-and-hosting
+          - vps3-test-node
+        default: preflight-only
+      confirm:
+        description: Type the release commit's first 7 characters to confirm a real deployment
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+# One deployment at a time for the whole platform.
+concurrency:
+  group: deploy-platform
+  cancel-in-progress: false
+
+env:
+  DEPLOY_USER: ${{ vars.WHP_DEPLOY_USER || 'whp-deploy' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.build.outputs.release }}
+    steps:
+      - name: Only trusted refs may deploy
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/tags/v*) echo "ref $GITHUB_REF is trusted" ;;
+            *) echo "::error::deployments are only allowed from main or v* tags (got $GITHUB_REF)"; exit 1 ;;
+          esac
+      - name: Confirmation matches the commit
+        if: inputs.targets != 'preflight-only'
+        run: |
+          if [ "${{ inputs.confirm }}" != "${GITHUB_SHA:0:7}" ]; then
+            echo "::error::type ${GITHUB_SHA:0:7} in 'confirm' to deploy this commit"; exit 1
+          fi
+      - uses: actions/checkout@v4
+      - name: Build the release from the approved commit
+        id: build
+        run: |
+          rel=$(scripts/build-release.sh dist)
+          echo "release=$rel" >> "$GITHUB_OUTPUT"
+          echo "### Release \`$rel\` (commit $GITHUB_SHA)" >> "$GITHUB_STEP_SUMMARY"
+          cat dist/*.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist/
+          retention-days: 30
+
+  central:
+    needs: build
+    runs-on: ubuntu-latest
+    if: inputs.targets != 'vps3-test-node'
+    environment: ${{ vars.WHP_USE_ENVIRONMENTS != 'false' && 'production' || '' }}
+    concurrency:
+      group: deploy-vps1
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: SSH identity and verified host keys
+        env:
+          KEY: ${{ secrets.WHP_DEPLOY_SSH_KEY }}
+          KNOWN: ${{ secrets.WHP_SSH_KNOWN_HOSTS }}
+        run: |
+          [ -n "$KEY" ] && [ -n "$KNOWN" ] || { echo "::error::deploy secrets are not configured"; exit 1; }
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+      - name: Preflight on VPS 1
+        run: scripts/remote-deploy.sh check central "$DEPLOY_USER@${{ vars.WHP_VPS1_HOST }}" dist/whp-${{ needs.build.outputs.release }}.tar.gz
+      - name: Install on VPS 1
+        if: inputs.targets == 'central-and-hosting'
+        run: scripts/remote-deploy.sh install central "$DEPLOY_USER@${{ vars.WHP_VPS1_HOST }}" dist/whp-${{ needs.build.outputs.release }}.tar.gz
+      - name: Verify release and health on VPS 1
+        if: inputs.targets == 'central-and-hosting'
+        run: |
+          out=$(scripts/remote-deploy.sh status central "$DEPLOY_USER@${{ vars.WHP_VPS1_HOST }}")
+          echo "$out"
+          echo "$out" | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["release"]=="${{ needs.build.outputs.release }}", s; assert s["health"].get("status")=="ok", s; assert all(v=="active" for v in s["units"].values()), s'
+          curl -fsS "https://${{ vars.WHP_VPS1_HOST }}/healthz"
+
+  hosting:
+    needs: [build, central]
+    runs-on: ubuntu-latest
+    if: inputs.targets != 'vps3-test-node'
+    environment: ${{ vars.WHP_USE_ENVIRONMENTS != 'false' && 'production' || '' }}
+    concurrency:
+      group: deploy-vps2
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: SSH identity and verified host keys
+        env:
+          KEY: ${{ secrets.WHP_DEPLOY_SSH_KEY }}
+          KNOWN: ${{ secrets.WHP_SSH_KNOWN_HOSTS }}
+        run: |
+          [ -n "$KEY" ] && [ -n "$KNOWN" ] || { echo "::error::deploy secrets are not configured"; exit 1; }
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+      - name: Preflight on VPS 2
+        run: scripts/remote-deploy.sh check hosting "$DEPLOY_USER@${{ vars.WHP_VPS2_HOST }}" dist/whp-${{ needs.build.outputs.release }}.tar.gz
+      - name: Install on VPS 2
+        if: inputs.targets == 'central-and-hosting'
+        run: scripts/remote-deploy.sh install hosting "$DEPLOY_USER@${{ vars.WHP_VPS2_HOST }}" dist/whp-${{ needs.build.outputs.release }}.tar.gz
+      - name: Verify release, agent connection and services on VPS 2
+        if: inputs.targets == 'central-and-hosting'
+        run: |
+          out=$(scripts/remote-deploy.sh status hosting "$DEPLOY_USER@${{ vars.WHP_VPS2_HOST }}")
+          echo "$out"
+          echo "$out" | python3 -c 'import json,sys; s=json.load(sys.stdin); assert s["release"]=="${{ needs.build.outputs.release }}", s; assert s["health"].get("central")=="reachable", s; assert all(v=="active" for v in s["units"].values()), s'
+
+  vps3:
+    needs: build
+    runs-on: ubuntu-latest
+    if: inputs.targets == 'vps3-test-node'
+    environment: ${{ vars.WHP_USE_ENVIRONMENTS != 'false' && 'test' || '' }}
+    concurrency:
+      group: deploy-vps3
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      - name: SSH identity and verified host keys
+        env:
+          KEY: ${{ secrets.WHP_DEPLOY_SSH_KEY }}
+          KNOWN: ${{ secrets.WHP_SSH_KNOWN_HOSTS }}
+        run: |
+          [ -n "$KEY" ] && [ -n "$KNOWN" ] || { echo "::error::deploy secrets are not configured"; exit 1; }
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+      - name: Preflight and install on VPS 3 (test node)
+        run: |
+          scripts/remote-deploy.sh check hosting "$DEPLOY_USER@${{ vars.WHP_VPS3_HOST }}" dist/whp-${{ needs.build.outputs.release }}.tar.gz
+          scripts/remote-deploy.sh install hosting "$DEPLOY_USER@${{ vars.WHP_VPS3_HOST }}" dist/whp-${{ needs.build.outputs.release }}.tar.gz
+          scripts/remote-deploy.sh status hosting "$DEPLOY_USER@${{ vars.WHP_VPS3_HOST }}"

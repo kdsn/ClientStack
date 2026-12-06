@@ -1,0 +1,33 @@
+# Managed by the hosting platform. Changes are overwritten.
+# Ubuntu's nginx.conf already sets ssl_protocols TLSv1.2 TLSv1.3 and
+# server_tokens (http level); every managed server block sets server_tokens off.
+ssl_session_cache shared:whp:10m;
+ssl_session_timeout 1d;
+
+# Catch-all: answers ACME HTTP-01 challenges for any name before a vhost
+# exists, and refuses unknown host names.
+server {
+    listen 80 default_server;
+{% if whp_ipv6 %}
+    listen [::]:80 default_server;
+{% endif %}
+    server_name _;
+    server_tokens off;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/whp-acme;
+        default_type text/plain;
+    }
+    location / {
+        return 404;
+    }
+}
+
+server {
+    listen 443 ssl default_server;
+{% if whp_ipv6 %}
+    listen [::]:443 ssl default_server;
+{% endif %}
+    server_name _;
+    server_tokens off;
+    ssl_reject_handshake on;
+}

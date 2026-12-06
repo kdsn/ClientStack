@@ -1,0 +1,26 @@
+<?php
+// Managed by the hosting platform. Changes are overwritten.
+// Roundcube uses only local configuration and a local SQLite database.
+$config = [];
+$config['db_dsnw'] = 'sqlite:////var/lib/whp/roundcube/roundcube.sqlite?mode=0600';
+$config['imap_host'] = ['localhost:143'];
+$config['smtp_host'] = 'tls://localhost:587';
+$config['smtp_user'] = '%u';
+$config['smtp_pass'] = '%p';
+// Loopback connection to this server's own Postfix; the certificate is
+// issued for the public mail host name, not "localhost".
+$config['smtp_conn_options'] = ['ssl' => ['verify_peer' => false, 'verify_peer_name' => false]];
+$config['username_domain_forced'] = false;
+$config['temp_dir'] = '/var/lib/whp/roundcube/temp/';
+$config['log_dir'] = '/var/log/roundcube/';
+$config['support_url'] = '';
+$config['product_name'] = 'Webmail';
+$config['des_key'] = '{{ (whp_rc_key_raw.content | default('') | b64decode) }}';
+$config['plugins'] = [];
+$config['skin'] = 'elastic';
+$config['enable_spellcheck'] = false;
+$config['use_https'] = true;
+$config['login_rate_limit'] = 3;
+$config['session_lifetime'] = 30;
+$config['ip_check'] = true;
+$config['enable_installer'] = false;

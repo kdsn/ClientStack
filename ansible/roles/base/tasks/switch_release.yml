@@ -1,0 +1,7 @@
+# Point /opt/whp/current at the release being installed.
+- name: Activate release {{ whp_release }}
+  ansible.builtin.file:
+    src: "{{ whp_release_dir }}"
+    dest: /opt/whp/current
+    state: link
+    force: true

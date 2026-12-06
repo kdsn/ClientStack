@@ -1,0 +1,45 @@
+# Managed by the hosting platform. Roundcube webmail.
+server {
+    listen 80;
+{% if whp_ipv6 %}
+    listen [::]:80;
+{% endif %}
+    server_name {{ whp.mail.webmail_hostname }};
+    server_tokens off;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/whp-acme;
+        default_type text/plain;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+{% if whp_ipv6 %}
+    listen [::]:443 ssl;
+{% endif %}
+    http2 on;
+    server_name {{ whp.mail.webmail_hostname }};
+    server_tokens off;
+    ssl_certificate {{ whp_mail_cert }};
+    ssl_certificate_key {{ whp_mail_key }};
+    root /var/lib/roundcube/public_html;
+    index index.php;
+    client_max_body_size 30m;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    access_log /var/log/nginx/whp-webmail.access.log;
+
+    location ~ /\.(?!well-known) { deny all; }
+    location ~ ^/(config|temp|logs|bin|SQL|installer)/ { deny all; }
+    location / {
+        try_files $uri $uri/ /index.php?$args;
+    }
+    location ~ \.php$ {
+        include snippets/fastcgi-php.conf;
+        fastcgi_param HTTPS on;
+        fastcgi_pass unix:/run/php/whp-roundcube.sock;
+    }
+}

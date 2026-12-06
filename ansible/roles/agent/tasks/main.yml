@@ -1,0 +1,177 @@
+- name: Agent service account (no root, no login)
+  ansible.builtin.user:
+    name: whp-agent
+    system: true
+    shell: /usr/sbin/nologin
+    home: /var/lib/whp-agent
+    create_home: false
+
+- name: Agent state directory
+  ansible.builtin.file:
+    path: /var/lib/whp-agent
+    state: directory
+    owner: whp-agent
+    group: whp-agent
+    mode: "0700"
+
+- name: Agent configuration (no secrets; readable by the agent, writable only by root)
+  ansible.builtin.copy:
+    dest: /etc/whp/agent.json
+    owner: root
+    group: whp-agent
+    mode: "0640"
+    content: >-
+      {{ whp | combine({'web': (whp.web | default({})) | combine({
+            'php_version': whp_php_version | default('8.5'),
+            'wordpress_tarball': '/opt/whp/cache/wordpress-' + (whp_wp_version | default('none')) + '.tar.gz'})})
+         | to_nice_json }}
+  register: whp_agent_cfg
+
+- name: Check for an existing agent identity
+  ansible.builtin.stat:
+    path: /var/lib/whp-agent/credential
+  register: whp_agent_cred
+
+- name: Hand the one-time enrollment token to the agent
+  when:
+    - not whp_agent_cred.stat.exists
+    - (whp.central.enrollment_token_file | default('', true) | length) > 0
+  block:
+    - name: Check enrollment token file
+      ansible.builtin.stat:
+        path: "{{ whp.central.enrollment_token_file }}"
+      register: whp_token_file
+
+    - name: Move token into the agent's private directory
+      ansible.builtin.shell:
+        cmd: |
+          set -e
+          install -o whp-agent -g whp-agent -m 0600 "{{ whp.central.enrollment_token_file }}" /var/lib/whp-agent/enroll.token
+          shred -u "{{ whp.central.enrollment_token_file }}" 2>/dev/null || rm -f "{{ whp.central.enrollment_token_file }}"
+      when: whp_token_file.stat.exists and not ansible_check_mode
+      no_log: true
+
+- name: Privileged helper entry point (root-owned)
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/whp-helper
+    owner: root
+    group: root
+    mode: "0755"
+    content: |
+      #!/usr/bin/python3 -I
+      # Managed by the hosting platform. The only command whp-agent may run as root.
+      import sys
+      sys.path.insert(0, "/opt/whp/current/src")
+      from whp.agent.helper import main
+      sys.exit(main())
+
+- name: Allow the agent to run exactly the helper as root
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/whp-agent
+    owner: root
+    group: root
+    mode: "0440"
+    validate: visudo -cf %s
+    content: |
+      # Managed by the hosting platform.
+      Defaults:whp-agent !requiretty, env_reset, !syslog_goodpri
+      whp-agent ALL=(root) NOPASSWD: /usr/local/sbin/whp-helper run wordpress.instance.ensure, /usr/local/sbin/whp-helper run mail.domain.ensure, /usr/local/sbin/whp-helper run mail.mailbox.ensure
+
+- name: Systemd unit for the agent
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/whp-agent.service
+    mode: "0644"
+    content: |
+      # Managed by the hosting platform.
+      [Unit]
+      Description=WordPress hosting platform – node agent
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User=whp-agent
+      Group=whp-agent
+      Environment=PYTHONPATH=/opt/whp/current/src
+      Environment=PYTHONDONTWRITEBYTECODE=1
+      ExecStart=/usr/bin/python3 -m whp.agent.agent
+      Restart=always
+      RestartSec=5
+      # The helper (via sudo) needs to change the system, so the agent's
+      # sandbox cannot be tightened with ProtectSystem/NoNewPrivileges.
+      PrivateTmp=true
+      ProtectHome=true
+
+      [Install]
+      WantedBy=multi-user.target
+
+- name: Release {{ whp_release }} – switch, restart agent, verify
+  block:
+    - name: Switch to the new release
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: switch_release
+
+    - name: Restart the agent
+      ansible.builtin.systemd_service:
+        name: whp-agent
+        state: restarted
+        enabled: true
+        daemon_reload: true
+      when: not ansible_check_mode
+
+    - name: Wait for the agent's ops page
+      ansible.builtin.uri:
+        url: "http://{{ whp.agent.ops_page_listen }}:{{ whp.agent.ops_page_port }}/healthz"
+        return_content: true
+      register: whp_agent_health
+      until: whp_agent_health.status == 200
+      retries: 15
+      delay: 2
+      when: not ansible_check_mode
+  rescue:
+    - name: Roll back to the previous release
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: rollback_release
+
+    - name: Restart the previous agent
+      ansible.builtin.systemd_service:
+        name: whp-agent
+        state: restarted
+      failed_when: false
+
+    - name: Stop
+      ansible.builtin.fail:
+        msg: "Agent release {{ whp_release }} did not start; previous release restored."
+
+- name: Wait for the agent to reach the central (enrollment and heartbeat)
+  ansible.builtin.uri:
+    url: "http://{{ whp.agent.ops_page_listen }}:{{ whp.agent.ops_page_port }}/healthz"
+    return_content: true
+  register: whp_agent_central
+  until: whp_agent_central.json.central == 'reachable'
+  retries: "{{ whp_agent_wait_retries | default(15) }}"
+  delay: 2
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Mark the node as installed by this installer
+  ansible.builtin.copy:
+    dest: /etc/whp/installed-hosting
+    mode: "0644"
+    content: |
+      release={{ whp_release }}
+      roles={{ whp.node.roles | join(',') }}
+
+- name: Prune old releases
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: prune_releases
+
+- name: Summary
+  ansible.builtin.debug:
+    msg:
+      - "Node {{ whp.node.name }} ({{ whp.node.roles | join(',') }}) runs release {{ whp_release }}"
+      - "Central: {{ (whp_agent_central.json.central | default('unknown')) if whp_agent_central is defined else 'unknown' }}"
+      - "Ops page: ssh -L {{ whp.agent.ops_page_port }}:127.0.0.1:{{ whp.agent.ops_page_port }} <admin>@{{ whp.node.hostname }}  →  http://127.0.0.1:{{ whp.agent.ops_page_port }}/"

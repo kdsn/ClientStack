@@ -1,0 +1,94 @@
+- name: Set web facts
+  ansible.builtin.set_fact:
+    whp_wp_version: "{{ whp.web.wordpress_version or whp_wordpress_version }}"
+    whp_wp_sha256: "{{ whp.web.wordpress_sha256 or whp_wordpress_sha256 }}"
+
+- name: Install web packages
+  ansible.builtin.apt:
+    name:
+      - "php{{ whp_php_version }}-fpm"
+      - "php{{ whp_php_version }}-cli"
+      - "php{{ whp_php_version }}-mysql"
+      - "php{{ whp_php_version }}-curl"
+      - "php{{ whp_php_version }}-xml"
+      - "php{{ whp_php_version }}-mbstring"
+      - "php{{ whp_php_version }}-zip"
+      - "php{{ whp_php_version }}-gd"
+      - "php{{ whp_php_version }}-intl"
+      - mariadb-server
+      - nftables
+    state: present
+
+- name: MariaDB is private (Unix socket only)
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: activate
+  vars:
+    activate_name: MariaDB configuration
+    activate_files:
+      - { src: "{{ playbook_dir }}/roles/web/templates/90-whp.cnf.j2", dest: /etc/mysql/mariadb.conf.d/90-whp.cnf }
+    activate_service: mariadb
+    activate_state: restarted
+
+- name: Start MariaDB and PHP-FPM
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop: [mariadb, "php{{ whp_php_version }}-fpm"]
+  when: not ansible_check_mode
+
+- name: WordPress release archive (pinned, checksum verified)
+  ansible.builtin.get_url:
+    url: "https://downloads.wordpress.org/release/wordpress-{{ whp_wp_version }}.tar.gz"
+    dest: "/opt/whp/cache/wordpress-{{ whp_wp_version }}.tar.gz"
+    checksum: "sha256:{{ whp_wp_sha256 }}"
+    mode: "0644"
+
+- name: WP-CLI (checksum verified)
+  ansible.builtin.get_url:
+    url: "{{ whp_wpcli_url }}"
+    dest: /usr/local/bin/wp
+    checksum: "sha256:{{ whp_wpcli_sha256 }}"
+    mode: "0755"
+
+- name: Site directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /srv/www, mode: "0755" }
+    - { path: /etc/whp/secrets/sites, mode: "0700" }
+    - { path: /etc/whp/tls/sites, mode: "0755" }
+    - { path: /etc/whp/nft, mode: "0755" }
+
+- name: Staging mail sink (replaces sendmail for staging instances)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/roles/web/templates/whp-mailsink"
+    dest: /usr/local/sbin/whp-mailsink
+    mode: "0755"
+
+- name: Load staging firewall rules at boot
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/whp-nft.service
+    mode: "0644"
+    content: |
+      # Managed by the hosting platform.
+      [Unit]
+      Description=WordPress hosting platform – staging SMTP block
+      After=nftables.service
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/sh -c 'for f in /etc/whp/nft/*.nft; do [ -e "$f" ] && nft -f "$f"; done; exit 0'
+      [Install]
+      WantedBy=multi-user.target
+
+- name: Enable staging firewall loader
+  ansible.builtin.systemd_service:
+    name: whp-nft
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: not ansible_check_mode

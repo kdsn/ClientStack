@@ -1,0 +1,32 @@
+# Managed by the hosting platform.
+[Unit]
+Description=WordPress hosting platform – central API
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=whp
+Group=whp
+EnvironmentFile=/etc/whp/central.env
+Environment=PYTHONPATH=/opt/whp/current/src
+ExecStart=/usr/bin/python3 -m uvicorn whp.central.api:app --host 127.0.0.1 --port {{ whp.central.api_port }} --proxy-headers --forwarded-allow-ips 127.0.0.1 --no-server-header --log-level info
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

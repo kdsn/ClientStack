@@ -1,0 +1,23 @@
+# Hosting node (roles web, mail or web,mail). Run through ./install-hosting.sh,
+# which validates hosting.yml and passes it as the `whp` variable.
+- name: Install a hosting node
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    whp_kind: hosting
+    whp_roles: "{{ whp.node.roles }}"
+  pre_tasks:
+    - name: Preflight (read-only)
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: preflight
+  roles:
+    - base
+    - nginx
+    - role: postfix
+    - role: web
+      when: "'web' in whp_roles"
+    - role: mail
+      when: "'mail' in whp_roles"
+    - agent

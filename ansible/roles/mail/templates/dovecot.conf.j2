@@ -1,0 +1,99 @@
+# Managed by the hosting platform. Changes are overwritten.
+# Dovecot 2.4 syntax (Ubuntu 26.04). conf.d/ is intentionally not included.
+dovecot_config_version = 2.4.0
+dovecot_storage_version = 2.4.0
+
+protocols = imap pop3 lmtp
+listen = {{ '*, ::' if whp_ipv6 else '*' }}
+log_path = syslog
+login_greeting = Dovecot ready.
+
+# Virtual mailboxes: one system identity (vmail), one maildir per mailbox.
+mail_driver = maildir
+mail_home = /var/vmail/%{user | domain}/%{user | username}
+mail_path = ~/Maildir
+mail_uid = vmail
+mail_gid = vmail
+first_valid_uid = {{ whp_vmail_uid }}
+last_valid_uid = {{ whp_vmail_uid }}
+
+# Authentication: bcrypt hashes written by the agent, plaintext only over TLS
+# (or from localhost, which Dovecot treats as secured).
+auth_mechanisms = plain login
+auth_allow_cleartext = no
+auth_username_format = %{user | lower}
+passdb passwd-file {
+  passwd_file_path = /etc/dovecot/whp/passwd
+}
+userdb passwd-file {
+  passwd_file_path = /etc/dovecot/whp/passwd
+  fields {
+    uid = vmail
+    gid = vmail
+    home = /var/vmail/%{user | domain}/%{user | username}
+  }
+}
+
+ssl = required
+ssl_server_cert_file = {{ whp_mail_cert }}
+ssl_server_key_file = {{ whp_mail_key }}
+ssl_min_protocol = TLSv1.2
+
+namespace inbox {
+  inbox = yes
+  separator = /
+  mailbox Drafts {
+    special_use = \Drafts
+    auto = subscribe
+  }
+  mailbox Sent {
+    special_use = \Sent
+    auto = subscribe
+  }
+  mailbox Trash {
+    special_use = \Trash
+    auto = subscribe
+  }
+  mailbox Junk {
+    special_use = \Junk
+    auto = subscribe
+  }
+}
+
+service imap-login {
+  inet_listener imap {
+    port = 143
+  }
+  inet_listener imaps {
+    port = 993
+    ssl = yes
+  }
+}
+
+service pop3-login {
+  inet_listener pop3 {
+    port = 110
+  }
+  inet_listener pop3s {
+    port = 995
+    ssl = yes
+  }
+}
+
+# Local delivery from Postfix.
+service lmtp {
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {
+    mode = 0600
+    user = postfix
+    group = postfix
+  }
+}
+
+# SMTP AUTH for Postfix submission.
+service auth {
+  unix_listener /var/spool/postfix/private/auth {
+    mode = 0660
+    user = postfix
+    group = postfix
+  }
+}

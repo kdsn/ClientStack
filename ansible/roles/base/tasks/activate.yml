@@ -1,0 +1,92 @@
+# Render configuration files, validate them, then reload/restart a service.
+# On any failure the previous files are put back and the service is reloaded
+# with them, so the service keeps its last working configuration.
+#
+# vars:
+#   activate_name:     label
+#   activate_files:    [{src, dest, mode, owner, group}]
+#   activate_validate: list of argv lists run after rendering
+#   activate_service:  systemd unit to reload/restart ('' for none)
+#   activate_state:    reloaded | restarted
+#   activate_no_log:   true for files containing secrets
+- name: "{{ activate_name }}: inspect current files"
+  ansible.builtin.stat:
+    path: "{{ item.dest }}"
+  loop: "{{ activate_files }}"
+  loop_control:
+    label: "{{ item.dest }}"
+  register: activate_before
+
+- name: "{{ activate_name }}: keep a copy of the current files"
+  ansible.builtin.shell:
+    cmd: install -D -m 0600 "{{ item.item.dest }}" "{{ whp_backup_root }}{{ item.item.dest }}"
+  loop: "{{ activate_before.results }}"
+  loop_control:
+    label: "{{ item.item.dest }}"
+  when: item.stat.exists and item.stat.isreg
+  changed_when: false
+
+- name: "{{ activate_name }}"
+  block:
+    - name: "{{ activate_name }}: render configuration"
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "{{ item.mode | default('0644') }}"
+        owner: "{{ item.owner | default('root') }}"
+        group: "{{ item.group | default('root') }}"
+      loop: "{{ activate_files }}"
+      loop_control:
+        label: "{{ item.dest }}"
+      register: activate_render
+      no_log: "{{ activate_no_log | default(false) }}"
+
+    - name: "{{ activate_name }}: validate"
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop: "{{ activate_validate | default([]) }}"
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: "{{ activate_name }}: activate"
+      ansible.builtin.systemd_service:
+        name: "{{ activate_service }}"
+        state: "{{ activate_state | default('reloaded') }}"
+      when:
+        - activate_service | default('') | length > 0
+        - activate_render is changed
+        - not ansible_check_mode
+  rescue:
+    - name: "{{ activate_name }}: restore previous files"
+      ansible.builtin.shell:
+        cmd: >-
+          install -m "{{ item.stat.mode }}" -o "{{ item.stat.pw_name }}" -g "{{ item.stat.gr_name }}"
+          "{{ whp_backup_root }}{{ item.item.dest }}" "{{ item.item.dest }}"
+      loop: "{{ activate_before.results }}"
+      loop_control:
+        label: "{{ item.item.dest }}"
+      when: item.stat.exists and item.stat.isreg
+
+    - name: "{{ activate_name }}: remove files that did not exist before"
+      ansible.builtin.file:
+        path: "{{ item.item.dest }}"
+        state: absent
+      loop: "{{ activate_before.results }}"
+      loop_control:
+        label: "{{ item.item.dest }}"
+      when: not item.stat.exists
+
+    - name: "{{ activate_name }}: reload with the previous configuration"
+      ansible.builtin.systemd_service:
+        name: "{{ activate_service }}"
+        state: "{{ activate_state | default('reloaded') }}"
+      when: activate_service | default('') | length > 0
+      failed_when: false
+
+    - name: "{{ activate_name }}: stop"
+      ansible.builtin.fail:
+        msg: >-
+          {{ activate_name }} failed and the previous configuration was restored:
+          {{ ((ansible_failed_result.results | default([]) | selectattr('failed', 'defined') | selectattr('failed')
+              | map(attribute='stderr', default='') | list) + [ansible_failed_result.stderr | default('')]
+              + [ansible_failed_result.msg | default('')]) | select | join(' | ') | truncate(1500) }}

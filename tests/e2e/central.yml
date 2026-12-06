@@ -1,0 +1,7 @@
+# e2e: VPS 1 – central administration (self-signed TLS inside the test network)
+central:
+  hostname: central.whp.test
+  admin_email: hostmaster@whp.test
+  tls:
+    mode: selfsigned
+  task_lease_seconds: 45

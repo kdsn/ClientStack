@@ -1,0 +1,126 @@
+# Postfix on every hosting node: a full MTA with virtual domains on mail
+# nodes, a loopback-only sender for WordPress mail on web-only nodes.
+# Outgoing mail goes either directly to the recipient MX (TCP 25) or through
+# an authenticated relay on the provider's submission port.
+- name: Set Postfix facts
+  ansible.builtin.set_fact:
+    whp_mail_role: "{{ 'mail' in whp.node.roles }}"
+    whp_postfix_hostname: "{{ whp.mail.hostname if 'mail' in whp.node.roles else whp.node.hostname }}"
+
+- name: Preseed Postfix to install without its own configuration
+  ansible.builtin.debconf:
+    name: postfix
+    question: postfix/main_mailer_type
+    value: No configuration
+    vtype: select
+
+- name: Install Postfix
+  ansible.builtin.apt:
+    name: [postfix, libsasl2-modules]
+    state: present
+
+- name: Postfix map directory
+  ansible.builtin.file:
+    path: /etc/postfix/whp
+    state: directory
+    mode: "0755"
+
+- name: Create empty maps on first install
+  ansible.builtin.copy:
+    dest: "/etc/postfix/whp/{{ item }}"
+    content: "# Managed by the hosting platform. Changes are overwritten.\n"
+    force: false
+    mode: "0644"
+  loop: [vdomains, vmailbox, staging_users]
+
+- name: Sender ownership map (a login may only send as itself)
+  ansible.builtin.copy:
+    dest: /etc/postfix/whp/sender_login.regexp
+    mode: "0644"
+    content: |
+      # Managed by the hosting platform.
+      /^(.+)$/ ${1}
+
+- name: Relay credentials
+  when: whp.outbound.mode == 'relay'
+  block:
+    - name: Read relay credentials file
+      ansible.builtin.slurp:
+        src: "{{ whp.outbound.relay_credentials_file }}"
+      register: whp_relay_cred_raw
+      no_log: true
+
+    - name: Write relay password map (root only)
+      ansible.builtin.copy:
+        dest: /etc/postfix/whp/relay_passwd
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          [{{ whp.outbound.relay_host }}]:{{ whp.outbound.relay_port }} {{ (whp_relay_cred_raw.content | b64decode).splitlines()[0] }}
+      no_log: true
+      register: whp_relay_map
+
+- name: Remove relay credentials when relaying is not used
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: [/etc/postfix/whp/relay_passwd, /etc/postfix/whp/relay_passwd.db]
+  when: whp.outbound.mode != 'relay'
+
+- name: Mail certificate
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: certificate
+  vars:
+    cert_name: mail
+    cert_domains: ["{{ whp.mail.hostname }}", "{{ whp.mail.webmail_hostname }}"]
+    cert_tls: "{{ whp.mail.tls }}"
+  when: whp_mail_role
+
+- name: Remember mail certificate paths
+  ansible.builtin.set_fact:
+    whp_mail_cert: "{{ whp_cert_file }}"
+    whp_mail_key: "{{ whp_key_file }}"
+    whp_mail_cert_state: "{{ whp_cert_state }}"
+  when: whp_mail_role
+
+- name: Postfix configuration
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: activate
+  vars:
+    activate_name: Postfix configuration
+    activate_files:
+      - { src: "{{ playbook_dir }}/roles/postfix/templates/main.cf.j2", dest: /etc/postfix/main.cf }
+      - { src: "{{ playbook_dir }}/roles/postfix/templates/master.cf.j2", dest: /etc/postfix/master.cf }
+    activate_validate: [[postfix, check]]
+    activate_service: postfix
+    activate_state: restarted
+
+- name: Build Postfix lookup tables
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      for m in vdomains vmailbox {{ 'relay_passwd' if whp.outbound.mode == 'relay' else '' }}; do
+        if [ ! -e "/etc/postfix/whp/$m.db" ] || [ "/etc/postfix/whp/$m" -nt "/etc/postfix/whp/$m.db" ]; then
+          postmap "hash:/etc/postfix/whp/$m"; echo "built $m"
+        fi
+      done
+      chmod 0600 /etc/postfix/whp/relay_passwd.db 2>/dev/null || true
+  register: whp_postmap
+  changed_when: "'built' in whp_postmap.stdout"
+  when: not ansible_check_mode
+
+- name: Start Postfix
+  ansible.builtin.systemd_service:
+    name: postfix
+    state: started
+    enabled: true
+  when: not ansible_check_mode
+
+- name: Reload Postfix after map changes
+  ansible.builtin.systemd_service:
+    name: postfix
+    state: reloaded
+  when: (whp_postmap is changed or whp_relay_map is changed) and not ansible_check_mode

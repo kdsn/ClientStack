@@ -1,0 +1,14 @@
+- name: List installed releases
+  ansible.builtin.find:
+    paths: /opt/whp/releases
+    file_type: directory
+  register: whp_releases
+
+- name: Remove old releases (keep the 5 newest, the current and the previous)
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ (whp_releases.files | sort(attribute='mtime', reverse=true))[5:] }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when: item.path not in [whp_release_dir, whp_previous_release_dir]

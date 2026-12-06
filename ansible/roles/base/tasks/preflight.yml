@@ -1,0 +1,19 @@
+# Read-only checks shared with `install-*.sh --check`. Skipped when the
+# installer script has just run them.
+- name: Run preflight checks
+  ansible.builtin.command:
+    argv: [python3, -m, whp.preflight, "{{ whp_kind }}", --config, "{{ whp_config_file }}"]
+  environment:
+    PYTHONPATH: "{{ whp_release_dir }}/src"
+  register: whp_preflight
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not (whp_preflight_done | default(false) | bool)
+
+- name: Stop on blocking preflight findings
+  ansible.builtin.fail:
+    msg: "{{ whp_preflight.stdout }}"
+  when:
+    - whp_preflight is not skipped
+    - whp_preflight.rc != 0

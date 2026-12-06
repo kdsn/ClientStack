@@ -1,0 +1,26 @@
+# e2e: VPS 2 – hosting node with web and mail
+node:
+  name: vps2
+  hostname: vps2.whp.test
+  roles: [web, mail]
+central:
+  url: https://central.whp.test
+  ca_file: /etc/whp/central-ca.pem
+  enrollment_token_file: /root/whp-enroll.token
+agent:
+  poll_interval_seconds: 3
+web:
+  tls:
+    mode: selfsigned
+  staging_mail: capture
+mail:
+  hostname: mail.vps2.whp.test
+  webmail_hostname: webmail.vps2.whp.test
+  tls:
+    mode: selfsigned
+  submission_465: true
+  inbound_mx: true
+outbound:
+  mode: direct
+  # No Internet SMTP in the test network: vps1 runs a stand-in MX on port 25.
+  probe_host: central.whp.test

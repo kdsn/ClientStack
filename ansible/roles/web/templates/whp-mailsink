@@ -1,0 +1,15 @@
+#!/bin/sh
+# Managed by the hosting platform.
+# sendmail replacement for staging WordPress: stores each message as a file
+# in the instance's own mailsink directory and never delivers it.
+# Usage (from php_admin_value[sendmail_path]): whp-mailsink /srv/www/<id>/mailsink
+dir="$1"
+case "$dir" in
+  /srv/www/????????-????-????-????-????????????/mailsink) ;;
+  *) echo "whp-mailsink: invalid directory" >&2; exit 1 ;;
+esac
+[ -d "$dir" ] && [ -w "$dir" ] || { echo "whp-mailsink: $dir not writable" >&2; exit 1; }
+umask 077
+f="$dir/$(date +%Y%m%dT%H%M%S).$$.eml"
+cat > "$f"
+exit 0

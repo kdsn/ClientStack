@@ -1,0 +1,74 @@
+- name: Determine IPv6 listening
+  ansible.builtin.stat:
+    path: /proc/net/if_inet6
+  register: whp_if_inet6
+
+- name: Set common facts
+  ansible.builtin.set_fact:
+    whp_ipv6: >-
+      {{ (whp_listen_ipv6 == true) or (whp_listen_ipv6 == 'auto' and whp_if_inet6.stat.exists) }}
+    whp_backup_root: /var/lib/whp/config-backup
+  vars:
+    whp_listen_ipv6: "{{ whp.central.listen_ipv6 if whp_kind == 'central' else whp.node.listen_ipv6 }}"
+
+- name: Install base packages
+  ansible.builtin.apt:
+    name: [python3, python3-yaml, ca-certificates, openssl, sudo, curl, ssl-cert, iproute2, nftables]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create platform directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /etc/whp, mode: "0755" }
+    - { path: /etc/whp/secrets, mode: "0700" }
+    - { path: /etc/whp/tls, mode: "0755" }
+    - { path: /opt/whp, mode: "0755" }
+    - { path: /opt/whp/releases, mode: "0755" }
+    - { path: /opt/whp/cache, mode: "0755" }
+    - { path: /var/lib/whp, mode: "0755" }
+    - { path: /var/lib/whp/helper, mode: "0700" }
+    - { path: /var/lib/whp/config-backup, mode: "0700" }
+
+# Written as soon as the installer starts changing the system, so a re-run
+# after an interrupted installation recognises the services it set up.
+- name: Mark this server as managed by the installer
+  ansible.builtin.copy:
+    dest: "/etc/whp/installed-{{ whp_kind }}"
+    content: "release={{ whp_release }}\nstate=installing\n"
+    force: false
+    mode: "0644"
+
+- name: Read the active release
+  ansible.builtin.stat:
+    path: /opt/whp/current
+  register: whp_current_link
+
+- name: Remember the previous release for rollback
+  ansible.builtin.set_fact:
+    whp_previous_release_dir: "{{ whp_current_link.stat.lnk_source | default('') }}"
+
+- name: Record the configuration this release was installed with
+  ansible.builtin.copy:
+    src: "{{ whp_config_file }}"
+    dest: "/etc/whp/{{ whp_kind }}.yml"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0600"
+  when: whp_config_file != "/etc/whp/" + whp_kind + ".yml"
+
+- name: Deployment entry point for CI (the deploy identity may sudo only this)
+  ansible.builtin.copy:
+    src: "{{ whp_release_dir }}/scripts/whp-deploy"
+    dest: /usr/local/sbin/whp-deploy
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"

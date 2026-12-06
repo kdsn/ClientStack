@@ -1,0 +1,76 @@
+# Obtain a certificate for cert_domains and set whp_cert_file / whp_key_file /
+# whp_cert_state. Modes: selfsigned, letsencrypt (HTTP-01 via the nginx
+# default server on port 80, optional self-signed fallback), provided.
+- name: "Certificate {{ cert_name }}: self-signed base certificate"
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import sys
+        from whp.agent.sysutil import selfsigned_cert
+        print("changed" if selfsigned_cert(sys.argv[1], sys.argv[2], sys.argv[3].split(",")) else "ok")
+      - "/etc/whp/tls/{{ cert_name }}.crt"
+      - "/etc/whp/tls/{{ cert_name }}.key"
+      - "{{ cert_domains | join(',') }}"
+  environment:
+    PYTHONPATH: "{{ whp_release_dir }}/src"
+  register: cert_ss
+  changed_when: "'changed' in cert_ss.stdout"
+  when: cert_tls.mode != 'provided' and not ansible_check_mode
+
+- name: "Certificate {{ cert_name }}: defaults"
+  ansible.builtin.set_fact:
+    whp_cert_file: "/etc/whp/tls/{{ cert_name }}.crt"
+    whp_key_file: "/etc/whp/tls/{{ cert_name }}.key"
+    whp_cert_state: selfsigned
+
+- name: "Certificate {{ cert_name }}: provided files"
+  when: cert_tls.mode == 'provided'
+  block:
+    - name: "Certificate {{ cert_name }}: check provided files"
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: ["{{ cert_tls.cert_file }}", "{{ cert_tls.key_file }}"]
+      register: cert_provided
+      failed_when: not cert_provided.stat.exists
+
+    - name: "Certificate {{ cert_name }}: use provided files"
+      ansible.builtin.set_fact:
+        whp_cert_file: "{{ cert_tls.cert_file }}"
+        whp_key_file: "{{ cert_tls.key_file }}"
+        whp_cert_state: provided
+
+- name: "Certificate {{ cert_name }}: Let's Encrypt"
+  when: cert_tls.mode == 'letsencrypt' and not ansible_check_mode
+  block:
+    - name: "Certificate {{ cert_name }}: request or keep"
+      ansible.builtin.command:
+        argv: >-
+          {{ ['certbot', 'certonly', '--webroot', '-w', '/var/www/whp-acme', '--non-interactive', '--agree-tos',
+              '--keep-until-expiring', '--cert-name', cert_name]
+             + (['-m', cert_tls.acme_email] if cert_tls.acme_email else ['--register-unsafely-without-email'])
+             + (cert_domains | map('regex_replace', '^', '--domains=') | list) }}
+      register: cert_le
+      changed_when: "'Successfully received certificate' in cert_le.stdout"
+      failed_when: false
+
+    - name: "Certificate {{ cert_name }}: use Let's Encrypt"
+      ansible.builtin.set_fact:
+        whp_cert_file: "/etc/letsencrypt/live/{{ cert_name }}/fullchain.pem"
+        whp_key_file: "/etc/letsencrypt/live/{{ cert_name }}/privkey.pem"
+        whp_cert_state: letsencrypt
+      when: cert_le.rc == 0
+
+    - name: "Certificate {{ cert_name }}: fall back to self-signed"
+      ansible.builtin.set_fact:
+        whp_cert_state: "selfsigned-fallback"
+      when: cert_le.rc != 0 and cert_tls.fallback_selfsigned
+
+    - name: "Certificate {{ cert_name }}: stop"
+      ansible.builtin.fail:
+        msg: >-
+          Let's Encrypt could not issue a certificate for {{ cert_domains | join(', ') }}.
+          Check that DNS points to this server and that port 80 is reachable, or set
+          tls.fallback_selfsigned: true. certbot said: {{ cert_le.stderr | default('') | truncate(400) }}
+      when: cert_le.rc != 0 and not cert_tls.fallback_selfsigned

@@ -1,0 +1,17 @@
+# Central administration server. Run through ./install-central.sh, which
+# validates central.yml and passes it as the `whp` variable.
+- name: Install the central administration server
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    whp_kind: central
+  pre_tasks:
+    - name: Preflight (read-only)
+      ansible.builtin.include_role:
+        name: base
+        tasks_from: preflight
+  roles:
+    - base
+    - nginx
+    - central

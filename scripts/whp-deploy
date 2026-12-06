@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# whp-deploy – the only command the CI deploy identity may run with sudo.
+# Installed as /usr/local/sbin/whp-deploy (root:root 0755) by the installers;
+# for the very first deployment it is copied by hand (docs/deployment.md).
+#
+#   whp-deploy check    central|hosting TARBALL SHA256   preflight only, no changes
+#   whp-deploy install  central|hosting TARBALL SHA256   install/update this release
+#   whp-deploy rollback central|hosting RELEASE          re-run an installed earlier release
+#   whp-deploy status   central|hosting                  release + health as JSON
+#
+# The server's own configuration (/etc/whp/<kind>.yml) and secrets never leave
+# the server; CI only delivers the release tarball.
+set -euo pipefail
+umask 022
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+die() { echo "whp-deploy: $*" >&2; exit 1; }
+[[ $EUID -eq 0 ]] || die "run through sudo"
+action=${1:-}; kind=${2:-}
+[[ "$kind" == central || "$kind" == hosting ]] || die "kind must be central or hosting"
+config=/etc/whp/$kind.yml
+
+unpack() {
+  local tarball=$1 sum=$2
+  [[ "$tarball" =~ ^/tmp/whp-deploy/whp-[A-Za-z0-9._-]+\.tar\.gz$ ]] || die "tarball must be /tmp/whp-deploy/whp-<release>.tar.gz"
+  [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || die "invalid sha256"
+  echo "$sum  $tarball" | sha256sum -c --quiet - || die "checksum mismatch"
+  local rel; rel=$(basename "$tarball" .tar.gz); rel=${rel#whp-}
+  local dest=/opt/whp/incoming/whp-$rel
+  rm -rf "$dest"; mkdir -p /opt/whp/incoming
+  tar -C /opt/whp/incoming --no-same-owner -xzf "$tarball"
+  [[ -f "$dest/RELEASE" && "$(cat "$dest/RELEASE")" == "$rel" ]] || die "tarball does not contain release $rel"
+  chown -R root:root "$dest"; chmod -R go-w "$dest"
+  echo "$dest"
+}
+
+case "$action" in
+  check|install)
+    [[ $# -eq 4 ]] || die "usage: whp-deploy $action $kind TARBALL SHA256"
+    [[ -f "$config" ]] || die "$config missing: complete the one-time setup first"
+    dir=$(unpack "$3" "$4")
+    if [[ "$action" == check ]]; then
+      exec "$dir/install-$kind.sh" --config "$config" --check
+    fi
+    "$dir/install-$kind.sh" --config "$config"
+    rm -rf "$dir" "$3"
+    ;;
+  rollback)
+    [[ $# -eq 3 && "$3" =~ ^[A-Za-z0-9._-]+$ ]] || die "usage: whp-deploy rollback $kind RELEASE"
+    dir=/opt/whp/releases/$3
+    [[ -x "$dir/install-$kind.sh" ]] || die "release $3 is not installed on this server"
+    exec "$dir/install-$kind.sh" --config "$config"
+    ;;
+  status)
+    rel=$(cat /opt/whp/current/RELEASE 2>/dev/null || echo none)
+    if [[ "$kind" == central ]]; then
+      health=$(curl -fsS --max-time 10 http://127.0.0.1:8710/healthz 2>/dev/null || echo '{"status":"down"}')
+      units="whp-central-api postgresql nginx"
+    else
+      health=$(curl -fsS --max-time 10 http://127.0.0.1:8790/healthz 2>/dev/null || echo '{"status":"down"}')
+      units="whp-agent nginx postfix"
+      grep -q mail /etc/whp/installed-hosting 2>/dev/null && units="$units dovecot opendkim"
+      grep -q web /etc/whp/installed-hosting 2>/dev/null && units="$units mariadb php8.5-fpm"
+    fi
+    states=""
+    for u in $units; do states="$states\"$u\":\"$(systemctl is-active "$u" 2>/dev/null || true)\","; done
+    printf '{"release":"%s","health":%s,"units":{%s}}\n' "$rel" "$health" "${states%,}"
+    ;;
+  *) die "usage: whp-deploy check|install|rollback|status central|hosting ..." ;;
+esac

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Managed by the hosting platform. Administration CLI for the central server.
+# Runs as root; the database is reached as role {{ whp.central.database.user }} via peer authentication.
+if [ "$(id -u)" -ne 0 ]; then
+  echo "whpctl: run as root (sudo whpctl ...)" >&2
+  exit 1
+fi
+export PYTHONPATH=/opt/whp/current/src
+export WHP_DATABASE_DSN="dbname={{ whp.central.database.name }} user={{ whp.central.database.user }}"
+export WHP_ENROLLMENT_TTL_MINUTES={{ whp.central.enrollment_token_ttl_minutes }}
+exec /usr/bin/python3 -m whp.central.cli "$@"

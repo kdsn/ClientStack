@@ -1,0 +1,49 @@
+# Example configuration for ./install-hosting.sh --config hosting.yml
+# Contains no secrets. The enrollment token and relay credentials are read
+# from files referenced below (mode 0600, owned by root).
+node:
+  name: vps2                       # must match `whpctl server token --name`
+  hostname: vps2.example.net
+  roles: [web, mail]               # web | mail | [web, mail]
+  public_ipv4: 203.0.113.10        # optional; used by preflight for DNS/PTR checks
+  listen_ipv6: auto
+
+central:
+  url: https://central.example.net
+  # Only needed when the central uses a self-signed or private CA certificate.
+  # ca_file: /etc/whp/central-ca.pem
+  # One-time token from `whpctl server token --name vps2 --roles web,mail --out FILE`.
+  # Read once by the installer, handed to the agent, deleted after enrollment.
+  enrollment_token_file: /root/whp-enroll.token
+
+agent:
+  poll_interval_seconds: 15
+  ops_page_listen: 127.0.0.1       # read-only ops page; reach it via an SSH tunnel
+  ops_page_port: 8790
+
+web:
+  tls:
+    mode: letsencrypt              # letsencrypt | selfsigned
+    fallback_selfsigned: true      # serve a self-signed cert until DNS points here
+    acme_email: hostmaster@example.net
+  staging_mail: capture            # capture (local test sink) | disabled
+
+mail:
+  hostname: mail.vps2.example.net  # MX target, SMTP banner and certificate name; needs PTR
+  webmail_hostname: webmail.vps2.example.net
+  tls:
+    mode: letsencrypt
+    fallback_selfsigned: true
+    acme_email: hostmaster@example.net
+  submission_465: true             # implicit TLS submission in addition to 587/STARTTLS
+  inbound_mx: true                 # accept server-to-server SMTP on TCP 25
+
+# Outgoing SMTP for the mail role and for WordPress mail on web nodes.
+# Relay replaces only the outgoing path; inbound MX on TCP 25 is unaffected.
+outbound:
+  mode: direct                     # direct (TCP 25 to recipient MX) | relay
+  probe_host: gmail-smtp-in.l.google.com   # preflight checks outbound TCP 25 against it
+  # mode: relay
+  # relay_host: smtp.relay-provider.example
+  # relay_port: 587
+  # relay_credentials_file: /root/whp-relay.cred   # one line: username:password

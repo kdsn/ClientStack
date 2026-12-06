@@ -1,0 +1,37 @@
+# Example: web-only node (VPS 3 during development).
+# Example configuration for ./install-hosting.sh --config hosting.yml
+# Contains no secrets. The enrollment token and relay credentials are read
+# from files referenced below (mode 0600, owned by root).
+node:
+  name: vps3                       # must match `whpctl server token --name`
+  hostname: vps3.example.net
+  roles: [web]                     # web | mail | [web, mail]
+  public_ipv4: 203.0.113.11        # optional; used by preflight for DNS/PTR checks
+  listen_ipv6: auto
+
+central:
+  url: https://central.example.net
+  # Only needed when the central uses a self-signed or private CA certificate.
+  # ca_file: /etc/whp/central-ca.pem
+  # One-time token from `whpctl server token --name vps2 --roles web,mail --out FILE`.
+  # Read once by the installer, handed to the agent, deleted after enrollment.
+  enrollment_token_file: /root/whp-enroll.token
+
+agent:
+  poll_interval_seconds: 15
+  ops_page_listen: 127.0.0.1       # read-only ops page; reach it via an SSH tunnel
+  ops_page_port: 8790
+
+web:
+  tls:
+    mode: letsencrypt              # letsencrypt | selfsigned
+    fallback_selfsigned: true      # serve a self-signed cert until DNS points here
+    acme_email: hostmaster@example.net
+  staging_mail: capture            # capture (local test sink) | disabled
+
+
+outbound:
+  mode: relay
+  relay_host: smtp.relay-provider.example
+  relay_port: 587
+  relay_credentials_file: /root/whp-relay.cred     # one line: username:password, mode 0600

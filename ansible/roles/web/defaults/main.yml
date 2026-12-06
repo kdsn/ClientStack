@@ -1,0 +1,6 @@
+# Pinned upstream artefacts, verified by checksum before use.
+whp_php_version: "8.5"
+whp_wordpress_version: "7.1.5"
+whp_wordpress_sha256: "053857d980eaee8702c617c685948becb9be2523ba0dcbc98e4dbb2300367c79"
+whp_wpcli_url: "https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar"
+whp_wpcli_sha256: "9fa301a5a49818abc77f5a0c70656978487cefc53150c1abc3ac2562d733a161"

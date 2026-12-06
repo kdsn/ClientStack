@@ -1,0 +1,21 @@
+# Example configuration for ./install-central.sh --config central.yml
+# Contains no secrets: the installer generates them on the server under
+# /etc/whp/secrets (mode 0600/0700). Validate with: ./install-central.sh --config central.yml --check
+central:
+  # Name the hosting agents use to reach the central API over HTTPS.
+  hostname: central.example.net
+  admin_email: hostmaster@example.net
+  tls:
+    # letsencrypt (needs DNS A/AAAA for hostname and port 80 open),
+    # selfsigned (testing; copy /etc/whp/tls/central.crt to the nodes' central.ca_file),
+    # provided (cert_file/key_file you install yourself).
+    mode: letsencrypt
+    fallback_selfsigned: false
+  # Local port of the API process; only nginx on 127.0.0.1 talks to it.
+  api_port: 8710
+  database:
+    name: whp
+    user: whp
+  enrollment_token_ttl_minutes: 30
+  task_lease_seconds: 600
+  listen_ipv6: auto
